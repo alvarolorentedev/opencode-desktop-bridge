@@ -16,8 +16,9 @@ function close(server) {
   return new Promise((resolve) => server.close(() => resolve()))
 }
 
-function createUpstream(name) {
+function createUpstream(name, options = {}) {
   const calls = []
+  const tokens = new Set(options.password ? [options.password] : [])
   const redeemed = new Set()
   const sessions = new Map([
     [`${name}-s1`, { id: `${name}-s1`, projectID: `p${name}`, location: { directory: `/${name}` }, title: `${name} one` }],
@@ -35,6 +36,10 @@ function createUpstream(name) {
       return send(200, { version: "2.4.1", pid: 1234, hostname: "secret-host", urls: ["http://10.0.0.1:4096"], paths: { tmp: "/private/tmp" }, capabilities: { persistentPty: true } })
     }
     if (url.pathname === "/api/pair" && req.method === "POST") {
+      const auth = req.headers.authorization
+      if (options.password && ![...tokens].some((token) => auth === basic(token))) {
+        return send(401, { message: "unauthorized" })
+      }
       return send(200, { code: `code-${name}`, expires_in: 300 })
     }
     if (url.pathname.startsWith("/api/rpc/desktop-bridge.remote/")) {
@@ -66,7 +71,9 @@ function createUpstream(name) {
       const code = decodeURIComponent(url.pathname.slice("/auth/connect/".length))
       if (redeemed.has(code)) return send(401, { message: "This pairing link expired or was already used." })
       redeemed.add(code)
-      return send(200, { token: `native-${code}` })
+      const token = `native-${code}`
+      tokens.add(token)
+      return send(200, { token })
     }
     if (url.pathname === "/api/project") {
       return send(200, [

@@ -156,7 +156,10 @@ function createManager(options = {}) {
 
   function ownerEndpoint() {
     const item = entries().find((entry) => entry.id === owner && entry.url)
-    return item ? { url: item.url } : undefined
+    if (!item) return undefined
+    // Reuse the bridge-owned upstream credential: Desktop's sidecar requires
+    // Basic auth even for POST /api/pair.
+    return catalog.resolve(owner) || { url: item.url }
   }
 
   function needsAuth() {

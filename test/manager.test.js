@@ -31,7 +31,7 @@ function fakeRemote() {
 }
 
 test("the server-part manager runs the bridge, signs upstreams in and pairs devices", async (t) => {
-  const upstream = createUpstream("a")
+  const upstream = createUpstream("a", { password: "secret" })
   const upstreamPort = await listen(upstream.server)
   const port = await freePort()
   const storage = memoryStorage()
@@ -114,6 +114,9 @@ test("the server-part manager runs the bridge, signs upstreams in and pairs devi
   })
   assert.equal(admin.status, 200)
   assert.match(admin.body.link, /\/auth\/connect\//)
+  // The owner's stored upstream credential authenticates the code issuance.
+  const issued = upstream.calls.filter((call) => call.path === "/api/pair").at(-1)
+  assert.equal(issued.authorization, basic("native-code-b"))
 
   const created = manager.createDevice("TUI")
   assert.match(created.token, /^brg1_/)
