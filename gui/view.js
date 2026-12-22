@@ -94,7 +94,8 @@ function renderPage(view, context) {
             title: server.name,
             description: serverLabel(t, server),
           },
-          ui.switch({
+          ui.checkbox({
+            text: t("expose"),
             checked: Boolean(server.exposed),
             onChange: (event) => actions.setHidden(server.id, event.checked),
           }),
