@@ -2,24 +2,29 @@
 
 ```text
 Configuration:
-  Desktop window ──ctx.servers──┐
-  TUI /bridge ────admin API─────┤──► catalog ──► bridge
-  Web settings ───admin API─────┘
+  GUI app half ──Servers.List/Endpoint──┐
+  TUI /bridge ─────admin API────────────┤──► catalog ──► bridge
+  Web settings ────admin API────────────┘
 
 OpenCode Mobile / any v2 client
         │ one OpenCode v2 server: /api/*, SSE, WebSockets
         ▼
-opencode-desktop-bridge (OpenCode Desktop GUI plugin, main process)
-  ├─ synthetic     /api/info, /api/health, /api/event, /auth/connect/:code
+opencode-desktop-bridge (server part inside the owner OpenCode server)
+  ├─ manager       config, devices, sources, admin token, upstream tokens
+  ├─ listener      /api/info, /api/health, /api/event, /auth/connect/:code
   ├─ control       /bridge/v1/admin/* (admin token, loopback Host only)
   ├─ aggregate     projects, sessions, pending permissions/forms, PTYs
   ├─ route         session ID · PTY ID · directory · project ID
-  └─ config server /api/config, /api/model, /api/agent, … 
-        │ catalog.resolve(id): URL + headers
-        ├────────────► Desktop sidecar (default configuration server)
+  └─ config server /api/config, /api/model, /api/agent, …
+        │ catalog.resolve(id): URL + bridge-owned headers
+        ├────────────► owner / local OpenCode server
         ├────────────► remote OpenCode server A
         ├────────────► remote OpenCode server B
         └────────────► TUI / web manual servers
+
+Psychoscript GUI halves (OpenCode Desktop 2.6+)
+  window half  settings page + command, calls the bridge RPC
+  app half     reports server keys/URLs, asks for sign-in codes
 
 Phone ──https──► <route>.<tunnel-hostname> ──► OpenTunnel
                                               │
@@ -30,29 +35,32 @@ Phone ──https──► <route>.<tunnel-hostname> ──► OpenTunnel
                     bridge listener 127.0.0.1:<port>
 ```
 
-The internet route is claimed by the plugin's **server part**, not by the Desktop main process. The server part is loaded by the OpenCode server that loads the plugin, so it has the plugin's `@opentunnel/client` dependency and the same device tunnel as `opencode pair --remote`. Desktop main asks it to attach/detach over a local plugin RPC (`/api/rpc/desktop-bridge.remote/*`) and receives the public bridge URL.
+The bridge runtime lives in the plugin's **server part**, inside the OpenCode server that loads the plugin. The Psychoscript GUI only draws the settings page and reports what the app knows; it never hosts the listener. The server part owns the HTTP listener, the admin control plane, WebSocket tunnels, the device store, the upstream credentials and the OpenTunnel route. That keeps one bridge implementation and needs no companion daemon.
+
+The internet route uses the same device tunnel as `opencode pair --remote` and the plugin's `@opentunnel/client` dependency. The GUI asks for attach/detach over the `desktop-bridge.remote` RPC and receives the public bridge URL.
 
 The bridge is a **virtual OpenCode server**: one API surface, one device token, one normal mobile profile per paired address. It is not a new execution engine and does not copy conversations. Every session, message, permission and terminal belongs to one real upstream server, which remains the source of truth.
 
 ## Runtime
 
-- The GUI plugin’s **main entry** runs in Electron’s main process with Node built-ins. It hosts the HTTP listener, the admin control plane, WebSocket tunnels and the pairing UI itself; there is no companion daemon.
-- The GUI plugin’s **window entry** contributes the Desktop settings page and reports the Desktop server list to main through the plugin Ipc.
-- The **web window** runs the same `setup` with `ctx.desktop` false. It contributes the web settings page and does not report a server list.
-- The **server part** runs in the local OpenCode server. It registers the `desktop-bridge.remote` RPC, owns the OpenTunnel connection and generates pairing QR SVGs.
+- The **server part** (`src/server.mjs`) creates the manager, registers `desktop-bridge.bridge` and `desktop-bridge.remote` RPCs and stops the listener and tunnel when the plugin unloads. The manager persists its state through the host's plugin storage: config, devices, TUI/web sources, admin token and bridge-owned upstream tokens.
+- The **window half** (`gui/init.js`) contributes the settings page and the open command. It reads a snapshot over RPC, subscribes to `rpc.desktop-bridge.bridge.changed`, and has a 10-second fallback poll.
+- The **app half** (`gui/app.js`) reports `Servers.List()` entries with `Servers.Endpoint(key).url`, plus the owner key. `Servers.Endpoint` never exposes credentials (contract 1.22). When the manager says a server has no bridge-owned credential, the app half requests a short-lived code with `Server.PairAsync({ server })` and reports it; the server part redeems it at that server's `/auth/connect/<code>` and stores the token.
+- The **owner server** is where the bridge RPC and pairing go: `local` when the window lists it, else `Servers.Current()`, else the first ready server. Both GUI halves use the same rule (`gui/owner.js`).
+- The **web window** (`App.Platform === "web"`) keeps the old admin page: it calls `/bridge/v1/admin/*` through `Http.FetchAsync` with the bridge URL and admin token. It does not need the server part in the same process.
 - The **TUI part** contributes the `/bridge` command. It writes the `tui` source through the admin control plane.
-- Main reads Desktop URLs and credentials from `ctx.serverEndpoints.get(id)` at request time. Desktop credentials never leave the main process. TUI and web credentials are sent over the admin API and stored in plugin storage; a TLS terminator in front sees them. The mobile client never receives upstream credentials.
-- The listener starts only when **Share servers** is enabled. `ctx.onCleanup` closes it; changing host, port or public URL restarts it. If a remote route was wanted, main re-attaches it after the listener restarts.
+- The listener starts only when **Share servers** is enabled. Changing host, port or public URL restarts it. If a remote route was wanted, the manager re-attaches it after the listener restarts.
+- Upstream credentials never leave the server part. The GUI receives URLs, status and short-lived pairing codes only; the phone receives a bridge device token.
 
 ## Sources and catalog
 
 The bridge exposes one server list built by `src/core/catalog.js` from three sources:
 
-- **desktop**: the live list reported by Desktop windows, resolved through `ctx.serverEndpoints`.
+- **desktop**: the servers reported by the GUI app half, with their endpoint URLs and bridge-owned credentials.
 - **tui**: a manual list stored in the plugin's storage, written by the TUI `/bridge` command.
 - **web**: a manual list stored in the plugin's storage, written by the web app's Desktop Bridge settings page.
 
-Entries are deduplicated by normalized URL, with Desktop first. The hidden list and the configuration-server selection apply to IDs from every source.
+Entries are deduplicated by normalized URL, with the GUI source first. The hidden list and the configuration-server selection apply to IDs from every source.
 
 `src/core/control.js` is the admin control plane on the bridge listener. It accepts `GET /bridge/v1/admin/status`, `/servers`, `/sources/:source`, `PUT|POST /bridge/v1/admin/servers/:source`, `DELETE /bridge/v1/admin/servers/:source/:id`, and `POST /bridge/v1/admin/pair`. Every route requires the bridge admin token; the route handles CORS for the web settings page. It never carries conversation data and never exposes upstream passwords. `bridge.js` refuses admin requests whose `Host` is not loopback, so the tunnel cannot reach the control plane.
 
@@ -61,50 +69,56 @@ The data plane is unchanged: it still requires a bridge device token. The contro
 ## Server discovery
 
 ```text
-Desktop window                     plugin main
-ctx.servers.list()/get()  ──Ipc──► registry.report(window, [{id,name,connected,builtin,local}])
-                                   │
-                                   ├─ union across open windows
-                                   └─ catalog: Desktop + TUI + web, dedupe, hidden, config server
-                                      └─ serverEndpoints.get(id) per request
+GUI app half                         server part (owner server)
+Servers.List() + Endpoint(key) ──RPC──► registry.report([{id,name,url,…}])
+                                          │
+                                          ├─ catalog: GUI + TUI + web, dedupe, hidden, config server
+                                          └─ upstream token per reported server id
 ```
 
-`ctx.servers` is the only API that lists the servers Desktop knows. Main has no list API, only `get(id)`, so the window reports snapshots. The union of open windows is the registry; closing a window drops its contribution. Servers that disappear from an open window’s list are removed; a desktop with no windows makes non-sidecar servers unavailable rather than removed.
+`Servers.List()` is the only API that lists the servers the app knows, and `Servers.Endpoint(key)` gives each one's URL without credentials. The app half reports the list on setup and on `Servers.Changed`. The registry is now a single shared list instead of a union of open windows; the owner key is reported alongside it.
+
+Servers that disappear from the list are removed. A server without a URL stays listed but is not exposed, since the bridge cannot reach it.
 
 ## Pairing
 
-The bridge is not a pairing issuer.
+The bridge is not a pairing issuer; OpenCode's own pairing service is.
 
 ```text
 Settings › Pair over the internet
         │
-        ├─ main → server part RPC attach(route, target)
-        │            server part → OpenTunnel connect (same default device tunnel as Remote access)
-        │            server part returns https://<route>.<tunnel-hostname>
+        ├─ manager → OpenTunnel attach(route, target)
+        │              returns https://<route>.<tunnel-hostname>
         │
-        └─ main → Desktop sidecar: POST /api/pair → 5-minute, single-use code
-                     │
-phone scans QR                           │
-        │                                │
-        ▼                                │
-GET <bridge-route>/auth/connect/<code> ──┘
+        ├─ window half → Server.PairAsync({ server: owner }) → 5-minute, single-use code
         │
-        ├─ bridge → Desktop sidecar: GET /auth/connect/<code> (Accept: application/json)
-        │            sidecar consumes the code, returns a native token
-        ├─ bridge discards the native token
-        └─ bridge issues brg1_… device token (SHA-256 stored, 30-day expiry)
+        └─ window half → RPC pair({ mode, code, expiresIn })
+                           │
+                           ├─ server part → GET <owner>/auth/connect/<code>
+                           │                 keeps the native token for upstream auth
+                           ├─ server part keeps the code as a pending bridge pairing
+                           └─ returns { link, command, code, urls, base, remote, expiresAt }
+phone scans QR (Qr.Encode)                 │
+        │                                 │
+        ▼                                 │
+GET <bridge-route>/auth/connect/<code> ───┘
+        │
+        ├─ bridge sees the pending code, issues brg1_… device token
+        └─ otherwise redeems the code upstream (codes issued outside the settings page)
 ```
 
 **Pair on this network** skips the tunnel step and uses the configured bind address (or `publicUrl`). Both modes issue the same native code and the same bridge device token; a phone may pair once per address. The QR payload is the native `{ code, urls }` shape, so no mobile changes are needed.
 
-Using the sidecar code as proof means the native pairing service remains the authority, while the phone receives a credential scoped to the bridge. Revoking a device is bridge-local and immediate. If the local server restarts, the server part loses the OpenTunnel route; main's 10-second status check re-attaches it and the phone reconnects.
+Using the native code as proof means the native pairing service remains the authority, while the phone receives a credential scoped to the bridge. Revoking a device is bridge-local and immediate. If the local server restarts, the server part loses the OpenTunnel route; the manager's 10-second check re-attaches it and the phone reconnects.
+
+Upstream credentials are bootstrapped the same way: a code is redeemed once at `/auth/connect/<code>` and the returned token is stored by the bridge as `Basic opencode:<token>`. If a server cannot issue or redeem a code, it stays exposed without credentials, the settings page shows an error row, and the TUI/web manual sources can still add it with a typed password.
 
 ## Routing
 
 | Pattern | Behaviour |
 |---|---|
-| `GET /auth/connect/:code` | Redeem a code issued by Desktop’s own pairing service; issue a bridge device token. |
-| `POST /api/pair` | Relay to Desktop’s pairing service for authenticated clients; the bridge never mints codes. |
+| `GET /auth/connect/:code` | Redeem a pending bridge code, or an upstream code, and issue a bridge device token. |
+| `POST /api/pair` | Relay to the upstream pairing service for authenticated clients; the bridge never mints codes. |
 | `GET /api/info`, `/api/health` | Synthetic. Upstream `pid`, `hostname`, `urls` and temp paths are removed. |
 | `GET /api/event` | One upstream event stream per exposed server per client, merged and forwarded byte-for-byte. |
 | `GET /api/project` | Aggregate, dedupe by worktree (configuration server first). Names carry the owning server when more than one is exposed. |
@@ -123,7 +137,7 @@ Using the sidecar code as proof means the native pairing service remains the aut
 | other `/api/*` | Configuration server, or the directory owner when the request carries a directory. |
 | non-`/api/*` | 404. |
 
-The **configuration server** is selected in the settings page and defaults to the desktop sidecar. It supplies global catalogs and is used whenever a directory or project cannot be attributed to exactly one server.
+The **configuration server** is selected in the settings page and defaults to the owner/local server. It supplies global catalogs and is used whenever a directory or project cannot be attributed to exactly one server.
 
 ## Indexes
 
@@ -153,19 +167,19 @@ They are learned from list responses, create responses and events. Removing a se
 - A removed target returns `404` for its sessions and disappears from lists.
 - The bridge binds one port. If the port is in use it reports an error and stays off rather than silently changing ports, so saved mobile profiles keep working.
 - Internet pairing failing never stops local pairing. The platform route is separate from the listener; a failed attach leaves the local listener and existing LAN profiles intact.
-- If the sidecar or its server part restarts, the tunnel route is lost. Main probes the remote status every 10 seconds and re-attaches while internet access is wanted.
+- If the OpenCode server or its plugin restarts, the tunnel route is lost. The manager probes the remote status every 10 seconds and re-attaches while internet access is wanted.
 
 ## Repository layout
 
 ```text
+gui/            Psychoscript manifest, window half, app half, native and web views, owner rule
 src/core/       Node-only: routing, catalog, control plane, HTTP/WS proxy, merge, SSE, devices, bridge server
+src/core/manager.js  Bridge runtime: config, devices, sources, admin, upstream tokens, listener, remote
 src/core/remote.mjs  OpenTunnel controller (server part only; no Electron dependency)
-src/gui/        Plugin.define, main entry, desktop settings page, web settings page, Ipc contract
-src/server.mjs       Server plugin entry: registers the remote RPC and owns the tunnel
-src/server-rpc.mjs   RPC definition, handlers and QR encoder
+src/server.mjs       Server plugin entry: registers the RPCs and owns the manager
+src/server-rpc.mjs   RPC definitions and handlers
 src/tui.ts      TUI `/bridge` control surface
-scripts/        dependency-free CommonJS bundle builder
-test/           unit, catalog, control, HTTP aggregates/routing, SSE, WebSocket, web/desktop UI, remote tunnel, bundle, plugin-main
+test/           unit, catalog, control, HTTP aggregates/routing, SSE, WebSocket, manager, remote tunnel, GUI host, manifest
 ```
 
-`src/core` is built and tested without Electron. `scripts/build.mjs` inlines the modules into one `dist/gui-experimental.cjs` because the desktop host evaluates a single CommonJS bundle with its own `require` of provided modules. The TUI part is loaded directly by the TUI from the package's `./tui` export; the server part is loaded by the OpenCode server from `./server`.
+`src/core` is tested without Electron or Psychoscript. The GUI halves are loaded by the host from `gui/plugin.toml` (the package's `./gui-experimental` export) and tested against a fake host. The TUI part is loaded directly by the TUI from the package's `./tui` export; the server part is loaded by the OpenCode server from `./server`.

@@ -1,52 +1,30 @@
 "use strict"
 
-// Desktop discovery only. The catalog decides exposure, the configuration
-// server and deduplication across Desktop, TUI and web sources.
+// The servers reported by the GUI. The catalog decides exposure, the
+// configuration server and deduplication across GUI, TUI and web sources.
 function createServerRegistry(options) {
   const getConfig = options.getConfig
   const setConfig = options.setConfig
   const onChange = options.onChange || (() => {})
-  const windows = new Map()
+  let entries = []
   let lastSignature = ""
 
-  function report(windowId, list) {
-    const clean = (Array.isArray(list) ? list : [])
+  function report(list) {
+    entries = (Array.isArray(list) ? list : [])
       .filter((item) => item && typeof item.id === "string" && item.id)
       .map((item) => ({
         id: item.id,
         name: typeof item.name === "string" && item.name ? item.name : item.id,
+        url: typeof item.url === "string" ? item.url : "",
         connected: Boolean(item.connected),
         builtin: Boolean(item.builtin),
         local: Boolean(item.local),
       }))
-    windows.set(windowId, clean)
-    changed()
-  }
-
-  function forget(windowId) {
-    if (!windows.delete(windowId)) return
     changed()
   }
 
   function servers() {
-    const byId = new Map()
-    for (const list of windows.values()) {
-      for (const item of list) {
-        const previous = byId.get(item.id)
-        if (!previous) {
-          byId.set(item.id, { ...item })
-          continue
-        }
-        previous.connected = previous.connected || item.connected
-        if (previous.name === previous.id && item.name !== item.id) previous.name = item.name
-        previous.builtin = previous.builtin || item.builtin
-        previous.local = previous.local || item.local
-      }
-    }
-    return [...byId.values()].sort((left, right) => {
-      if (left.builtin !== right.builtin) return left.builtin ? -1 : 1
-      return left.name.localeCompare(right.name)
-    })
+    return entries.map((item) => ({ ...item }))
   }
 
   function setHidden(ids) {
@@ -61,8 +39,8 @@ function createServerRegistry(options) {
   }
 
   function signature() {
-    return servers()
-      .map((item) => `${item.id}:${item.name}:${item.connected ? 1 : 0}:${item.builtin ? 1 : 0}:${item.local ? 1 : 0}`)
+    return entries
+      .map((item) => `${item.id}:${item.name}:${item.url}:${item.connected ? 1 : 0}:${item.builtin ? 1 : 0}:${item.local ? 1 : 0}`)
       .join("|")
   }
 
@@ -73,7 +51,7 @@ function createServerRegistry(options) {
     onChange()
   }
 
-  return { report, forget, servers, setHidden, setConfigServer }
+  return { report, servers, setHidden, setConfigServer }
 }
 
 module.exports = { createServerRegistry }

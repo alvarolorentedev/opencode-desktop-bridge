@@ -1,0 +1,39 @@
+id = "desktop-bridge"
+name = "Desktop Bridge"
+version = "0.3.1"
+contract = "1.22"
+description = "One OpenCode server on your phone for every server configured in Desktop, the TUI or the web."
+entry = "init.js"
+app = "app.js"
+capabilities = ["server-rpc", "server-write", "network"]
+authors = ["Alvaro Lorente"]
+homepage = "https://github.com/alvarolorentedev/opencode-desktop-bridge"
+license = "Apache-2.0"
+
+[[stores]]
+name = "web"
+scope = "global"
+
+[[settings_search]]
+id = "desktop-bridge.enabled"
+page = "desktop-bridge"
+title = "Share servers"
+description = "Expose Desktop's servers to OpenCode Mobile through the bridge."
+
+[[settings_search]]
+id = "desktop-bridge.pair"
+page = "desktop-bridge"
+title = "Pair a device"
+description = "Create a one-time link for OpenCode Mobile."
+
+[[settings_search]]
+id = "desktop-bridge.config-server"
+page = "desktop-bridge"
+title = "Configuration server"
+description = "The server that supplies models, agents and global configuration."
+
+[[settings_search]]
+id = "desktop-bridge.admin-token"
+page = "desktop-bridge"
+title = "Admin token"
+description = "The token the TUI and web settings pages use."

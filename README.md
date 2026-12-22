@@ -2,7 +2,7 @@
 
 One OpenCode server on your phone for **every server configured in OpenCode Desktop, the TUI or the web**.
 
-The plugin runs inside Desktop, exposes a single OpenCode v2 API, and combines the servers Desktop already knows about. Pair once from the settings page and scan the QR with OpenCode Mobile, then use existing projects, sessions and terminals without configuring each server on the phone.
+The plugin runs in OpenCode 2.6 Desktop: a Psychoscript settings page (window and app halves) plus a server part inside the local OpenCode server that owns the bridge listener, the admin control plane, the device store and the internet route. It exposes a single OpenCode v2 API and combines the servers Desktop already knows about. Pair once from the settings page and scan the QR with OpenCode Mobile, then use existing projects, sessions and terminals without configuring each server on the phone.
 
 Internet pairing joins the **same OpenTunnel** used by Desktop's **Settings › Pairing › Remote access**: the native service keeps its route, the bridge claims its own route on the same device tunnel. Local pairing keeps the old `opencode pair --url` flow for a LAN, Wi-Fi or manually exposed address. A phone can pair over the internet, on the network, or both.
 
@@ -15,8 +15,8 @@ The same server list can also be configured from the TUI (`/bridge`) or from the
 
 ## Requirements
 
-- OpenCode Desktop 2.x with the GUI plugin API (`gui-experimental`). Pin the package version and upgrade it deliberately: the GUI API is experimental and changes between Desktop releases.
-- Node.js 18+ to build the bundle. The internet tunnel runs in the OpenCode server process and uses the installed `@opentunnel/client` dependency (Node 22 or Bun 1.4+ at runtime).
+- OpenCode Desktop 2.6.6 or newer with the Psychoscript GUI plugin contract 1.22 (`@opencode/plugin`). Pin the package version and upgrade it deliberately: the GUI API is experimental and changes between Desktop releases.
+- Node.js 18+ to run the tests. The bridge and the internet tunnel run in the OpenCode server process (Node 22 or Bun 1.4+ at runtime) with the installed `@opentunnel/client` dependency.
 - OpenCode Mobile (or any OpenCode v2 client) for the phone.
 - Optional: Tailscale, WireGuard, or an authenticated HTTPS reverse proxy for the local/manual pairing mode.
 
@@ -26,20 +26,20 @@ The same server list can also be configured from the TUI (`/bridge`) or from the
 opencode plugin add @alvarolorentedev/opencode-desktop-bridge
 ```
 
-`plugin add` writes the global `opencode.json(c)`, which is where Desktop reads plugins, and installs the package's dependencies. Restart OpenCode Desktop so both the GUI part and the plugin's **server part** load. The server part owns the OpenTunnel route and the QR encoder; without it, internet pairing reports an error and local pairing keeps working.
+`plugin add` writes the global `opencode.json(c)`, which is where Desktop reads plugins, and installs the package's dependencies. Restart OpenCode Desktop so both the Psychoscript GUI half and the plugin's **server part** load. The server part owns the bridge listener, the admin control plane, the device store and the OpenTunnel route; without it, the settings page reports that no OpenCode server is available.
 
-To build from source:
+To work from source:
 
 ```bash
 npm install
-node scripts/build.mjs
+npm test
 ```
 
-Then add this directory to `plugins` in `opencode.json(c)` and restart the server. Do not add a separate daemon; the bridge runs inside Desktop and its server part runs inside the OpenCode server.
+Then add this directory to `plugins` in `opencode.json(c)` and restart the server. Do not add a separate daemon; the bridge runs inside OpenCode's server process and the GUI only draws its settings page.
 
 ## Release
 
-Tag `v<version>` after bumping `package.json`; `.github/workflows/release.yml` tests, publishes to npm with OIDC trusted publishing (no token), and creates the GitHub release.
+Tag `v<version>` after bumping `package.json` and `gui/plugin.toml`; `.github/workflows/release.yml` tests, publishes to npm with OIDC trusted publishing (no token), and creates the GitHub release.
 
 Trusted publishing needs a one-time setup, because a package must exist before npm accepts a trusted publisher:
 
@@ -59,18 +59,18 @@ Trusted publishing needs a one-time setup, because a package must exist before n
 
 ## Pair a phone
 
-The bridge uses the **native pairing issuer**. It never mints its own pairing codes.
+The bridge does not mint pairing codes. The settings page asks the owning OpenCode server for one, and the server part redeems it.
 
 1. In Desktop, open **Settings › Desktop Bridge**. **Share servers** starts the local listener.
 2. Choose how the phone should reach the bridge:
-   - **Pair over the internet** joins the same encrypted OpenTunnel device tunnel as **Settings › Pairing › Remote access** and claims a stable `bridge-…` route on it. It works anywhere. Remote access does not need to be switched on in the Pairing page; pairing over the internet creates or reuses the same tunnel.
+   - **Pair over the internet** joins the same encrypted OpenTunnel device tunnel as **Settings › Pairing › Remote access** and claims a stable `bridge-…` route on it. It works anywhere. Remote access does not need to be switched on in the Pairing page.
    - **Pair on this network** uses the bridge's bind address. Set the bind address to `0.0.0.0` in **Advanced** for a LAN or Wi-Fi phone, or set a public URL for a reverse proxy.
-3. Scan the QR with OpenCode Mobile, or copy the link. The code expires in 5 minutes and works once. The local card also shows the `opencode pair --url …` command.
+3. Scan the QR with OpenCode Mobile, or copy the link. The QR comes from the host's Qr service; the code expires in 5 minutes and works once. The card also shows the `opencode pair --url …` command.
 4. The phone receives a bridge device token, not an upstream token, and stores it as a normal connection password.
 
 Both modes can be used, even for the same phone. Pairing again over the other address creates a second profile or device entry; that is expected and keeps a LAN fallback for when the tunnel is unavailable.
 
-The code is issued by Desktop's own background service. The bridge redeems it against that same service and issues its own device token. If the command and Desktop use different service instances (for example different CLI channels), redemption fails with a clear message; use the settings-page link instead.
+The settings page calls `Server.PairAsync` on the owning server; the server part redeems the code at that server's `/auth/connect/<code>` and keeps the returned upstream credential in its own storage. The phone's redemption is served by the bridge from the single-use code it already holds. Upstream tokens are never shown in the GUI, returned to the phone, or logged.
 
 If the bridge is mounted under a path prefix (for example `https://host/bridge`), use the QR or the settings-page link. The `opencode pair` **printed link** drops path prefixes because the CLI builds it from an absolute `/auth/connect/…` path.
 
@@ -135,12 +135,12 @@ The TUI part loads from the server that loads this plugin. The web settings page
 - **Pair over the internet** claims a random `bridge-…` route on the same OpenTunnel device tunnel as Remote access. The route name is not authentication; the bridge device token is.
 - Data-plane requests and WebSockets require a device token.
 - The control API requires the admin token and is available only when the request's `Host` is loopback. Desktop shows the token; the TUI and web app store it locally and connect over loopback.
-- The bridge never sends upstream credentials to a client, and never logs tokens, pairing codes, prompts or source code.
+- The bridge never sends upstream credentials to a client, and never logs tokens, pairing codes, prompts or source code. Upstream credentials live in the server part's storage; the GUI sees only server URLs and short-lived pairing codes.
 - Pairing codes are 5-minute, single-use and rate-limited.
 - Devices are revocable immediately; revocation closes their streams and sockets.
 - One token currently grants every **exposed** server, including its terminal. Expose only machines you trust the phone with.
 - Prefer the built-in tunnel, Tailscale or a private network. For the local/manual mode, HTTPS terminates in front of the bridge (Tailscale Serve, a reverse proxy, or your own tunnel); the bridge itself is plain HTTP.
-- TUI and web sources send upstream passwords to the bridge. Use a loopback bridge or HTTPS; the admin token is a bearer credential.
+- The TUI source sends upstream passwords to the bridge; use a loopback bridge or HTTPS, since the admin token is a bearer credential. Under contract 1.22 a plugin cannot read another server's password, so the web page syncs URLs only; type passwords from the TUI or the admin API.
 
 See [docs/security.md](docs/security.md) for the threat model.
 
@@ -149,7 +149,7 @@ See [docs/security.md](docs/security.md) for the threat model.
 The single-server view is an aggregation, not a new OpenCode engine.
 
 - **Internet pairing needs one extra scan for an existing native profile.** The native Remote access route points at the bare OpenCode server; a plugin cannot redirect it. Pairing the bridge over the internet creates a bridge route and a bridge profile. Keep the old profile if it is still useful.
-- **The plugin's server part must be loaded.** Internet pairing calls an RPC in the local OpenCode server that owns the OpenTunnel connection and QR encoder. Restart Desktop after installing or updating the plugin. If the server part is unavailable, local pairing still works.
+- **The plugin's server part must be loaded.** The settings page talks to the server part over the `desktop-bridge.bridge` RPC; it owns the listener, the admin control plane and the tunnel. Restart Desktop after installing or updating the plugin. If the server part is unavailable, the page shows the error instead of a running bridge.
 - **The server part must run on the bridge's machine.** The default Desktop server is local. Pointing the bridge's configuration at a remote server does not move the tunnel target.
 - **The tunnel URL is stable while the OpenTunnel identity exists.** Removing or resetting the device tunnel changes the hostname; paired phones must pair again. The route name is stored in the bridge config.
 - **The Pairing page's Remote access switch is independent.** The bridge joins the same OpenTunnel identity but does not flip the native switch. Turning the native switch off does not remove the bridge route; use **Advanced › Turn off internet access** or turn off **Share servers**.
@@ -168,7 +168,7 @@ The single-server view is an aggregation, not a new OpenCode engine.
 - Sessions from different machines are distinguished by their project path, and with more than one exposed server the owning server name is prefixed to project names and chat titles.
 - A chat title renamed on the phone is written back without the bridge prefix. An upstream title update event may briefly show the unprefixed title until the next list.
 - Upstream servers must speak the v2 API. v1 servers, OIDC-protected servers, and connections that rely on custom gateway headers or per-server certificates cannot be exposed.
-- The bridge runs only while Desktop is running. Non-sidecar servers become known through a Desktop window.
+- The bridge runs only while the OpenCode server that hosts its server part runs (Desktop's local server by default). Non-local servers become known through the GUI app half's server list.
 - Future API routes not handled explicitly are forwarded to the configuration server, or to the directory owner when the request carries a directory.
 
 See [docs/architecture.md](docs/architecture.md) and [docs/limits.md](docs/limits.md).
@@ -176,12 +176,11 @@ See [docs/architecture.md](docs/architecture.md) and [docs/limits.md](docs/limit
 ## Development
 
 ```bash
-npm install                # @opentunnel/client and the QR encoder
-node scripts/build.mjs    # dist/gui-experimental.cjs
-node --test                # core, catalog, control, HTTP, SSE, WebSocket, remote tunnel, bundle, web and plugin-main tests
+npm install                # @opentunnel/client
+npm test                   # node --test: core, catalog, control, HTTP, SSE, WebSocket, remote tunnel, manager, GUI host
 ```
 
-The core has no Electron dependency: it takes server resolution, device storage, native pairing and the catalog sources as injected functions, so the proxy, aggregation and control plane are tested against real HTTP/SSE/TCP servers. The OpenTunnel controller is tested with a fake client; the real SDK is only loaded by the plugin's server part when **Pair over the internet** is used. See [docs/architecture.md](docs/architecture.md).
+The core has no Electron or Psychoscript dependency: it takes server resolution, device storage, native pairing and the catalog sources as injected functions, so the proxy, aggregation and control plane are tested against real HTTP/SSE/TCP servers. The OpenTunnel controller is tested with a fake client; the real SDK is only loaded by the plugin's server part when **Pair over the internet** is used. The Psychoscript halves are tested against a fake host, since the real Desktop and mobile hosts are not available in CI. See [docs/architecture.md](docs/architecture.md).
 
 ## License
 

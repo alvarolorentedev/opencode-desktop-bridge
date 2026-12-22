@@ -11,35 +11,31 @@
     "url": "git+https://github.com/alvarolorentedev/opencode-desktop-bridge.git"
   },
   "files": [
-    "dist",
+    "gui",
     "docs",
     "src/tui.ts",
     "src/server.mjs",
     "src/server-rpc.mjs",
-    "src/core/remote.mjs",
+    "src/core",
     "README.md",
     "LICENSE"
   ],
   "exports": {
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./tui": "./src/tui.ts",
     "./server": "./src/server.mjs"
   },
   "dependencies": {
-    "@opentunnel/client": "0.7.0",
-    "qrcode-generator": "^2.0.4"
+    "@opentunnel/client": "0.7.0"
   },
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "test": "node --test",
-    "check": "node scripts/build.mjs && node --test",
-    "prepublishOnly": "node scripts/build.mjs"
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18"
   },
   "peerDependencies": {
-    "@opencode/plugin": ">=2"
+    "@opencode/plugin": ">=2.6.6"
   },
   "peerDependenciesMeta": {
     "@opencode/plugin": {

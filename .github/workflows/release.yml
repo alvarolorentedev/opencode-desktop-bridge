@@ -48,8 +48,7 @@ jobs:
 
       # No NODE_AUTH_TOKEN. npm exchanges the GitHub OIDC token for a
       # short-lived publish credential using the package's trusted publisher.
-      # `prepublishOnly` builds dist/gui-experimental.cjs. The version check
-      # makes the bootstrap/tag flow idempotent.
+      # The version check makes the bootstrap/tag flow idempotent.
       - name: Publish to npm with trusted publishing
         run: |
           set -euo pipefail

@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import { createRemote, routeName } from "../src/core/remote.mjs"
-import { BridgeRemote, createHandlers, makeQr } from "../src/server-rpc.mjs"
+import { BridgeRemote, createHandlers, createRemoteHandlers } from "../src/server-rpc.mjs"
 
 function fakeClient() {
   const state = { routes: [], closed: false, disposed: false, fail: undefined }
@@ -83,32 +83,43 @@ test("the tunnel closing moves the remote to an error", async () => {
   assert.match(remote.status().error, /closed/)
 })
 
-test("the server handlers expose attach, detach, status and a QR", async () => {
+test("the server handlers expose attach, detach and status", async () => {
   const calls = []
   const fake = {
-    attach: async (input) => {
+    attachRemote: async (input) => {
       calls.push(["attach", input])
       return { url: "https://bridge-test.tunnel.test", route: input.route }
     },
-    detach: async () => calls.push(["detach"]),
-    status: () => ({ state: "on", url: "https://bridge-test.tunnel.test", error: "" }),
+    detachRemote: async () => calls.push(["detach"]),
+    remoteStatus: () => ({ state: "on", url: "https://bridge-test.tunnel.test", error: "" }),
   }
-  const handlers = createHandlers(fake, (text) => `<svg>${text}</svg>`)
+  const handlers = createRemoteHandlers(fake)
   assert.deepEqual(await handlers.attach({ host: "127.0.0.1", port: 1, route: "bridge-test" }), {
     url: "https://bridge-test.tunnel.test",
     route: "bridge-test",
   })
   assert.deepEqual(await handlers.status(), { state: "on", url: "https://bridge-test.tunnel.test", error: "" })
-  assert.deepEqual(await handlers.qr({ text: "payload" }), { svg: "<svg>payload</svg>" })
   assert.deepEqual(await handlers.detach(), { ok: true })
   assert.deepEqual(calls.at(-1), ["detach"])
   assert.equal(BridgeRemote.id, "desktop-bridge.remote")
+  assert.equal(BridgeRemote.methods.qr, undefined)
   assert.ok(BridgeRemote.methods.attach.output)
 })
 
-test("the QR encoder produces an SVG", () => {
-  const svg = makeQr(JSON.stringify({ code: "abc", urls: ["https://bridge-test.tunnel.test"] }))
-  assert.match(svg, /^<svg/)
-  assert.match(svg, /<\/svg>$/)
-  assert.throws(() => makeQr(""), /Invalid pairing payload/)
+test("the bridge RPC definition mirrors the manager surface", () => {
+  const handlers = createHandlers({})
+  for (const name of [
+    "snapshot",
+    "reportServers",
+    "setEnabled",
+    "setRemote",
+    "setNetwork",
+    "setHidden",
+    "setConfigServer",
+    "revokeDevice",
+    "createDevice",
+    "pair",
+  ]) {
+    assert.equal(typeof handlers[name], "function", name)
+  }
 })

@@ -14,13 +14,16 @@ async function issuePairing(endpoint) {
   }
 }
 
+// Redeeming a pairing code returns the native server token. The bridge keeps it
+// to authenticate its upstream requests and never returns it to a client.
 async function redeemPairing(endpoint, code) {
   if (!endpoint || !endpoint.url) throw new Error("OpenCode Desktop's server is not ready.")
   const result = await requestJson(endpoint, `/auth/connect/${encodeURIComponent(code)}`, "", {
     headers: { accept: "application/json" },
     timeoutMs: 4000,
   })
-  return result.status >= 200 && result.status < 300 && Boolean(result.body && typeof result.body.token === "string")
+  if (result.status < 200 || result.status >= 300 || !result.body || typeof result.body.token !== "string") return undefined
+  return result.body.token
 }
 
 module.exports = { issuePairing, redeemPairing }

@@ -18,6 +18,7 @@ function close(server) {
 
 function createUpstream(name) {
   const calls = []
+  const redeemed = new Set()
   const sessions = new Map([
     [`${name}-s1`, { id: `${name}-s1`, projectID: `p${name}`, location: { directory: `/${name}` }, title: `${name} one` }],
     [`${name}-s2`, { id: `${name}-s2`, projectID: `p${name}`, location: { directory: `/${name}` }, title: `${name} two` }],
@@ -62,7 +63,10 @@ function createUpstream(name) {
       return
     }
     if (url.pathname.startsWith("/auth/connect/")) {
-      return send(200, { token: "native-token" })
+      const code = decodeURIComponent(url.pathname.slice("/auth/connect/".length))
+      if (redeemed.has(code)) return send(401, { message: "This pairing link expired or was already used." })
+      redeemed.add(code)
+      return send(200, { token: `native-${code}` })
     }
     if (url.pathname === "/api/project") {
       return send(200, [
